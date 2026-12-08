@@ -10,6 +10,7 @@ use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Support\Carbon;
 
 class Sponsorship extends Model
 {
@@ -50,6 +51,33 @@ class Sponsorship extends Model
     public function payments(): HasMany
     {
         return $this->hasMany(Donation::class);
+    }
+
+    /** @return HasMany<SponsorshipUpdate, $this> */
+    public function updates(): HasMany
+    {
+        return $this->hasMany(SponsorshipUpdate::class);
+    }
+
+    /** Active, with an address to write to: the only sponsorships that can receive an update. */
+    public function canReceiveUpdates(): bool
+    {
+        return $this->status === SponsorshipStatus::Active && filled($this->sponsor_email);
+    }
+
+    /**
+     * Active and not written to for a while. Reads `last_update_at`, which the
+     * admin list loads with withMax(); without it the start date is used.
+     */
+    public function isAwaitingUpdate(): bool
+    {
+        if ($this->status !== SponsorshipStatus::Active) {
+            return false;
+        }
+
+        $since = $this->last_update_at ? Carbon::parse($this->last_update_at) : $this->started_on;
+
+        return $since !== null && $since->lt(now()->subDays(SponsorshipUpdate::STALE_AFTER_DAYS));
     }
 
     /** @param Builder<Sponsorship> $query */

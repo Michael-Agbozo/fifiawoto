@@ -18,6 +18,14 @@ return [
         'key' => env('POSTMARK_API_KEY'),
     ],
 
+    // Online donations. The donate page shows only manual giving details until a secret key is set.
+    'paystack' => [
+        'secret_key' => env('PAYSTACK_SECRET_KEY'),
+        'public_key' => env('PAYSTACK_PUBLIC_KEY'),
+        'currency' => strtoupper((string) env('PAYSTACK_CURRENCY', 'GHS')),
+        'base_url' => env('PAYSTACK_BASE_URL', 'https://api.paystack.co'),
+    ],
+
     // Instagram Graph API auto-pull. `instagram:sync` is a no-op until a token is set.
     'instagram' => [
         'access_token' => env('INSTAGRAM_ACCESS_TOKEN'),

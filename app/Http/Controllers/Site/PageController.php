@@ -6,6 +6,7 @@ use App\Enums\MediaCategory;
 use App\Http\Controllers\Controller;
 use App\Models\Event;
 use App\Models\Faq;
+use App\Models\Post;
 use App\Models\Testimonial;
 use App\Services\ImpactMetricService;
 use App\Support\MediaAlbums;
@@ -35,10 +36,17 @@ class PageController extends Controller
             ->limit(9)
             ->get();
 
+        $latestPosts = Post::query()
+            ->published()
+            ->latest('published_at')
+            ->limit(3)
+            ->get();
+
         return view('site.home', [
             'featuredEvent' => $featuredEvent,
             'popularCauses' => $popularCauses,
             'featuredTestimonials' => $featuredTestimonials,
+            'latestPosts' => $latestPosts,
             'impact' => $metrics->publicStats(),
         ]);
     }

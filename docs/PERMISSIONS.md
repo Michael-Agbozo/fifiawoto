@@ -36,6 +36,7 @@ Every permission key follows the format **`{resource}.{action}`**. Resources and
 | `donations`                 | `view`, `create`, `update`, `delete`     |
 | `testimonials`              | `view`, `create`, `update`, `delete`     |
 | `leaders`                   | `view`, `create`, `update`, `delete`     |
+| `posts`                     | `view`, `create`, `update`, `delete`     |
 | `media`                     | `view`, `create`, `update`, `delete`     |
 | `instagram`                 | `view`, `create`, `update`, `delete`     |
 | `newsletter`                | `view`, `create`, `update`, `delete`     |
@@ -67,6 +68,7 @@ Notes:
 - View + export reports: `reports.view`, `reports.export`
 - Full inbox: `inbox.view`, `inbox.reply`, `inbox.delete`
 - View-only on website surfaces: `volunteers.view`, `media.view`, `testimonials.view`, `instagram.view`, `leaders.view`
+- News & stories: `posts.view`, `posts.create`, `posts.update` (no delete)
 
 ### `volunteer_coordinator`
 - Full CRUD: `volunteers`
@@ -74,6 +76,7 @@ Notes:
 
 ### `media_manager`
 - Full CRUD: `media`, `instagram`, `testimonials`, `leaders`, `newsletter`
+- News & stories: `posts.view`, `posts.create`, `posts.update` (no delete)
 - View-only: `events.view`, `inbox.view`
 
 ### `volunteer`

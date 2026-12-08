@@ -367,6 +367,38 @@ With scanning on, uploads are refused if `clamd` can't be reached. The scheduler
 
 ---
 
+## Online donations (Paystack)
+
+Online giving is off until a secret key is set. Without one, the donate page shows only the manual Mobile Money / bank details, exactly as before.
+
+```ini
+PAYSTACK_SECRET_KEY=sk_live_...   # Paystack dashboard → Settings → API Keys & Webhooks
+PAYSTACK_PUBLIC_KEY=pk_live_...
+PAYSTACK_CURRENCY=GHS             # must be a currency enabled on the Paystack account
+APP_CURRENCY=GHS                  # keep equal to PAYSTACK_CURRENCY, or online gifts won't appear in totals
+```
+
+- **Test vs live:** use the `sk_test_` / `pk_test_` keys on staging and preview deployments, and the `sk_live_` / `pk_live_` keys only in production. Test and live have separate webhook URL fields on the dashboard; fill in both.
+- **Webhook URL:** paste `https://<your-domain>/webhooks/paystack` into *Settings → API Keys & Webhooks → Webhook URL*. It is CSRF-exempt and only accepts requests signed with the secret key (`x-paystack-signature`); anything else gets `401`.
+- **Callback URL:** nothing to configure. Each payment sends donors back to `/donate/online/callback`, which re-checks the payment with Paystack before thanking them.
+- Gifts are created as **Pending** and only become **Completed** once Paystack confirms the amount, currency and reference. Only completed gifts count toward totals, event progress, impact numbers and reports. The receipt email is queued once, so the queue worker must be running.
+- Run `php artisan config:cache` after changing any of these values.
+
+## Instagram auto-sync
+
+The home page Instagram strip is filled by hand from *Admin → Instagram* until a token is set. With one, `instagram:sync` pulls the latest posts every hour and `instagram:refresh-token` renews the token weekly (tokens last 60 days), both through the scheduler.
+
+```ini
+INSTAGRAM_ACCESS_TOKEN=...   # long-lived token for the foundation's Instagram professional account
+INSTAGRAM_USER_ID=me
+```
+
+1. Switch the foundation's Instagram account to a Business or Creator account.
+2. In the Meta developer dashboard, create an app with the *Instagram API with Instagram Login* product, add the account, and generate a long-lived access token with the `instagram_business_basic` permission.
+3. Set `INSTAGRAM_ACCESS_TOKEN`, redeploy, then run `php artisan instagram:sync` once to check it.
+
+---
+
 ## 8. Backups
 
 | What                  | How                                                                                   |

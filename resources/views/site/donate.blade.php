@@ -1,5 +1,7 @@
 @php
     $mobileMoneyNumber = \App\Support\SiteSettings::get('mobile_money_number');
+    $onlineGiving = \App\Services\PaystackService::isEnabled();
+    $manualColumns = ($mobileMoneyNumber ? 1 : 0) + 1 + ($onlineGiving ? 0 : 1);
 @endphp
 
 <x-layouts::site :title="__('Donate')">
@@ -70,7 +72,7 @@
                             {{ __('See the event') }}
                             <span aria-hidden="true">→</span>
                         </a>
-                        <a href="#how-to-give" class="btn btn-outline-light">
+                        <a href="{{ $onlineGiving ? route('donate', ['event' => $featuredEvent->slug]).'#give-online' : '#how-to-give' }}" class="btn btn-outline-light">
                             {{ __('Donate to this campaign') }}
                         </a>
                     </div>
@@ -98,7 +100,9 @@
                 <p class="eyebrow reveal-down">{{ __('Ways to give') }}</p>
                 <h2 id="how-to-give-heading" class="section-title text-heading reveal mt-3" style="transition-delay: 120ms">{{ __('Choose the channel that suits you') }}</h2>
                 <p class="reveal mt-4 text-sm leading-relaxed text-ink-500" style="transition-delay: 240ms">
-                    @if ($mobileMoneyNumber)
+                    @if ($onlineGiving)
+                        {{ __('Give securely online by card or mobile money, or use one of the other channels below. Every gift is logged and acknowledged.') }}
+                    @elseif ($mobileMoneyNumber)
                         {{ __('Online card payments are coming soon. In the meantime the foundation accepts mobile money, bank transfers, and in-person gifts. Every channel is logged and acknowledged.') }}
                     @else
                         {{ __('Online card payments are coming soon. In the meantime the foundation accepts bank transfers and in-person gifts. Every channel is logged and acknowledged.') }}
@@ -106,7 +110,13 @@
                 </p>
             </div>
 
-            <div @class(['mt-14 grid gap-5', 'lg:grid-cols-3' => $mobileMoneyNumber, 'lg:grid-cols-2' => ! $mobileMoneyNumber])>
+            @if ($onlineGiving)
+                <div class="reveal mx-auto mt-14 max-w-3xl">
+                    <livewire:site.online-donation-form />
+                </div>
+            @endif
+
+            <div @class(['mt-14 grid gap-5', 'lg:grid-cols-3' => $manualColumns === 3, 'lg:grid-cols-2' => $manualColumns === 2, 'mx-auto max-w-xl' => $manualColumns === 1])>
                 {{-- Mobile Money, shown once staff have saved a number in the site settings --}}
                 @if ($mobileMoneyNumber)
                 <article class="reveal flex h-full flex-col rounded-3xl bg-surface p-7 shadow-[0_4px_20px_-10px_rgba(0,4,78,0.12)] ring-1 ring-brand-100">
@@ -168,7 +178,8 @@
                     </a>
                 </article>
 
-                {{-- Card / Online — coming soon --}}
+                {{-- Card / Online — coming soon (replaced by the online form once Paystack is configured) --}}
+                @unless ($onlineGiving)
                 <article class="reveal flex h-full flex-col rounded-3xl bg-surface p-7 shadow-[0_4px_20px_-10px_rgba(0,4,78,0.12)] ring-1 ring-brand-100" style="transition-delay: 200ms">
                     <div class="flex items-center gap-3">
                         <span class="grid size-11 place-items-center rounded-xl bg-brand-100 text-label">
@@ -187,6 +198,7 @@
                         <span aria-hidden="true">→</span>
                     </a>
                 </article>
+                @endunless
             </div>
         </div>
     </section>

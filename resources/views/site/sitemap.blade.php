@@ -13,4 +13,12 @@
         @endif
     </url>
 @endforeach
+@foreach ($posts as $post)
+    <url>
+        <loc>{{ route('posts.show', $post) }}</loc>
+        @if ($post->updated_at)
+            <lastmod>{{ $post->updated_at->toAtomString() }}</lastmod>
+        @endif
+    </url>
+@endforeach
 </urlset>

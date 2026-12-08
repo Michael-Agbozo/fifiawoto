@@ -94,6 +94,10 @@ Route::view('/faqs', 'admin.faqs.index')
     ->middleware('permission:faqs.view')
     ->name('faqs.index');
 
+Route::view('/posts', 'admin.posts.index')
+    ->middleware('permission:posts.view')
+    ->name('posts.index');
+
 Route::view('/media', 'admin.media.index')
     ->middleware('permission:media.view')
     ->name('media.index');

@@ -19,7 +19,8 @@ return Application::configure(basePath: dirname(__DIR__))
     )
     ->withMiddleware(function (Middleware $middleware): void {
         // One-click unsubscribe from mail clients: these POSTs carry a signed URL, not a CSRF token.
-        $middleware->validateCsrfTokens(except: ['newsletter/unsubscribe/*']);
+        // Paystack webhooks are verified by their HMAC signature instead.
+        $middleware->validateCsrfTokens(except: ['newsletter/unsubscribe/*', 'webhooks/paystack']);
 
         $middleware->alias([
             'role' => EnsureUserHasRole::class,

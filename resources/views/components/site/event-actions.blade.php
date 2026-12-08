@@ -58,6 +58,11 @@
             </p>
         </div>
         <div class="mt-6 flex flex-wrap gap-3">
+            @if (\App\Services\PaystackService::isEnabled())
+                <a href="{{ route('donate', array_filter(['event' => $event?->slug])) }}#give-online" class="inline-flex items-center justify-center rounded-2xl bg-brand-900 px-6 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-gold-500">
+                    {{ __('Give online →') }}
+                </a>
+            @endif
             <a href="{{ route('contact') }}{{ $event ? '?subject=donation&event='.$event->slug : '?subject=donation' }}" class="inline-flex items-center justify-center rounded-2xl bg-gold-500 px-6 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-brand-900" wire:navigate>
                 {{ __('Coordinate a gift →') }}
             </a>

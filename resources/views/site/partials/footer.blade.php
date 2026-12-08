@@ -11,6 +11,7 @@
             ['Home', route('home')],
             ['About Us', route('about')],
             ['Events', route('events.index')],
+            ['News & Stories', route('posts.index')],
             ['Stories of Impact', route('testimonials')],
             ['Media Gallery', route('media')],
         ],
