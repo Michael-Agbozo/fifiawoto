@@ -30,6 +30,7 @@ class Donation extends Model
         'notes',
         'sponsorship_id',
         'months_covered',
+        'autopay_consent',
     ];
 
     /**
@@ -52,6 +53,7 @@ class Donation extends Model
             'paid_at' => 'datetime',
             'received_at' => 'date',
             'months_covered' => 'integer',
+            'autopay_consent' => 'boolean',
         ];
     }
 

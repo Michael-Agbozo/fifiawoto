@@ -174,12 +174,15 @@ new class extends Component
         ];
 
         if ($existing) {
+            $hadAutopay = $existing->hasAutopay();
             $existing->update($payload + ['started_on' => $data['started_on'] ?: null]);
             if ($changes = Audit::changes($existing, ['monthly_amount_cents', 'reminders_enabled', 'started_on', 'sponsor_name'])) {
                 Audit::record('sponsorship.updated', "Updated {$existing->sponsor_name}'s sponsorship.", $existing, $changes);
             }
             $existing->syncNextDueOn();
-            $this->flashMessage = "Updated {$data['sponsor_name']}.";
+            $this->flashMessage = "Updated {$data['sponsor_name']}.".($hadAutopay && ! $existing->hasAutopay()
+                ? ' Automatic payments are now off because the amount changed. The sponsor can agree to the new amount from the link in their reminder email.'
+                : '');
             $this->resetForm();
 
             return;
@@ -274,6 +277,16 @@ new class extends Component
             'ended_on' => today()->toDateString(),
         ]);
         $this->flashMessage = "Ended {$sponsorship->sponsor_name}'s sponsorship. The child shows as available again.";
+    }
+
+    public function stopAutopay(int $id): void
+    {
+        abort_unless(auth()->user()?->canDo('sponsorships', 'update'), 403);
+
+        $sponsorship = Sponsorship::query()->active()->findOrFail($id);
+        $sponsorship->clearAutopay();
+        Audit::record('sponsorship.autopay_stopped', "Switched off automatic payments for {$sponsorship->sponsor_name}.", $sponsorship);
+        $this->flashMessage = "Automatic payments are off for {$sponsorship->sponsor_name}. Their sponsorship is still active.";
     }
 
     public function startPayment(int $id): void
@@ -916,6 +929,9 @@ new class extends Component
                             <td class="px-6 py-3 text-ink-700">{{ \App\Support\Money::fromCents($sponsorship->monthly_amount_cents, 2) }}</td>
                             <td class="px-6 py-3 text-xs {{ $sponsorship->isOverdue() ? 'font-semibold text-red-600' : 'text-ink-500' }}">
                                 {{ $sponsorship->status === \App\Enums\SponsorshipStatus::Active ? $sponsorship->next_due_on?->format('M j, Y') : '—' }}
+                                @if ($sponsorship->hasAutopay())
+                                    <span class="mt-0.5 block font-normal text-ink-500" title="{{ $sponsorship->autopay_card }}">Automatic{{ $sponsorship->autopay_attempts > 0 ? ' · last charge failed' : '' }}</span>
+                                @endif
                             </td>
                             <td class="px-6 py-3 text-xs {{ $sponsorship->isAwaitingUpdate() ? 'font-semibold text-amber-700' : 'text-ink-500' }}">
                                 @if ($sponsorship->status !== \App\Enums\SponsorshipStatus::Active)
@@ -952,6 +968,9 @@ new class extends Component
                                                     <button type="button" wire:click="sendReminder({{ $sponsorship->id }})" @click="open = false" class="{{ $menuItem }}">Send reminder</button>
                                                     @if (filled($sponsorship->sponsor_email))
                                                         <button type="button" wire:click="startUpdate({{ $sponsorship->id }})" @click="open = false" class="{{ $menuItem }}">Send update</button>
+                                                    @endif
+                                                    @if ($sponsorship->hasAutopay())
+                                                        <button type="button" wire:click="stopAutopay({{ $sponsorship->id }})" @click="open = false" wire:confirm="Stop charging this sponsor's card? The sponsorship stays active." class="{{ $menuItem }}">Stop automatic payments</button>
                                                     @endif
                                                     <button type="button" wire:click="end({{ $sponsorship->id }})" @click="open = false" wire:confirm="End this sponsorship? The child will show as available again." class="{{ $menuItem }}">End sponsorship</button>
                                                 @endif

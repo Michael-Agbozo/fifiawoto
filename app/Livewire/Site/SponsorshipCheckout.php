@@ -10,6 +10,7 @@ use App\Mail\ContactFormReceived;
 use App\Models\Beneficiary;
 use App\Models\ContactMessage;
 use App\Models\Sponsorship;
+use App\Services\SponsorshipBillingService;
 use App\Support\Audit;
 use App\Support\Money;
 use App\Support\SiteAnalytics;
@@ -21,6 +22,7 @@ use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Str;
 use Livewire\Attributes\Locked;
 use Livewire\Component;
+use Throwable;
 
 class SponsorshipCheckout extends Component
 {
@@ -67,6 +69,13 @@ class SponsorshipCheckout extends Component
 
     public bool $consent = false;
 
+    /** Agreement to have the card charged every month. Only offered when paying online. */
+    public bool $autopay = false;
+
+    /** Set when the request was saved but Paystack couldn't be reached. */
+    #[Locked]
+    public ?string $payUrl = null;
+
     public function mount(string $profile): void
     {
         $this->profile = $profile;
@@ -92,6 +101,7 @@ class SponsorshipCheckout extends Component
             'postalCode' => ['nullable', 'string', 'max:30'],
             'monthlyAmount' => $amountRules,
             'addGift' => ['boolean'],
+            'autopay' => ['boolean'],
             'giftAmount' => ['exclude_unless:addGift,true', ...$amountRules],
         ];
     }
@@ -116,6 +126,7 @@ class SponsorshipCheckout extends Component
 
         $this->step = 'summary';
         $this->consent = false;
+        $this->autopay = false;
         $this->resetErrorBag();
     }
 
@@ -172,15 +183,19 @@ class SponsorshipCheckout extends Component
                 return true;
             }
 
-            $created = DB::transaction(function () use ($details): bool {
+            $payOnline = SponsorshipBillingService::acceptsCurrency($details['currency']);
+
+            $sponsorship = DB::transaction(function () use ($details, $payOnline): ?Sponsorship {
                 $child = Beneficiary::query()->publicSponsorship()->where('public_sponsorship_id', $this->profile)->lockForUpdate()->firstOrFail();
 
                 if ($child->isSponsored()) {
-                    return false;
+                    return null;
                 }
 
                 $messageBody = implode("\n", [
-                    'Pending sponsorship request — no payment taken or subscription created.',
+                    $payOnline
+                        ? 'Pending sponsorship request — the sponsor was sent to Paystack to pay. You will get another email if the payment goes through.'
+                        : 'Pending sponsorship request — no payment taken or subscription created.',
                     'Child: '.$child->public_display_name.' ('.$child->public_sponsorship_id.')',
                     'Monthly pledge: '.$details['currency'].' '.number_format($details['monthly_cents'] / 100, 2, '.', ''),
                     'One-time gift: '.$details['currency'].' '.number_format($details['gift_cents'] / 100, 2, '.', ''),
@@ -227,10 +242,10 @@ class SponsorshipCheckout extends Component
                     (new ContactFormReceived($name, $details['email'], $details['phone'], 'Sponsorship request', $messageBody))->afterCommit()
                 );
 
-                return true;
+                return $sponsorship;
             });
 
-            if (! $created) {
+            if ($sponsorship === null) {
                 $this->addAlreadySponsoredError();
 
                 return true;
@@ -239,6 +254,10 @@ class SponsorshipCheckout extends Component
             SiteAnalytics::conversion('sponsorship_request');
             Cache::put($completedKey, true, now()->addDay());
             $this->step = 'complete';
+
+            if ($payOnline) {
+                $this->sendToPayment($sponsorship);
+            }
 
             return true;
         });
@@ -259,7 +278,19 @@ class SponsorshipCheckout extends Component
             'giftCents' => $giftCents,
             'firstMonthCents' => $monthlyCents + $giftCents,
             'currency' => Money::baseCurrency(),
+            'payOnline' => SponsorshipBillingService::acceptsCurrency(Money::baseCurrency()),
         ]);
+    }
+
+    /** The request is already saved, so if Paystack is down the sponsor can pay later from a link. */
+    private function sendToPayment(Sponsorship $sponsorship): void
+    {
+        try {
+            $this->redirect(app(SponsorshipBillingService::class)->startPayment($sponsorship, $this->autopay));
+        } catch (Throwable $exception) {
+            report($exception);
+            $this->payUrl = $sponsorship->manageUrl();
+        }
     }
 
     private function addAlreadySponsoredError(): void
@@ -276,6 +307,8 @@ class SponsorshipCheckout extends Component
     private function validatedDetails(): array
     {
         $details = $this->validate();
+        // Chosen on the review step, so it isn't one of the details being reviewed.
+        unset($details['autopay']);
 
         foreach ($details as $field => $value) {
             if (is_string($value)) {

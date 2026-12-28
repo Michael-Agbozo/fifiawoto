@@ -382,6 +382,9 @@ APP_CURRENCY=GHS                  # keep equal to PAYSTACK_CURRENCY, or online g
 - **Webhook URL:** paste `https://<your-domain>/webhooks/paystack` into *Settings → API Keys & Webhooks → Webhook URL*. It is CSRF-exempt and only accepts requests signed with the secret key (`x-paystack-signature`); anything else gets `401`.
 - **Callback URL:** nothing to configure. Each payment sends donors back to `/donate/online/callback`, which re-checks the payment with Paystack before thanking them.
 - Gifts are created as **Pending** and only become **Completed** once Paystack confirms the amount, currency and reference. Only completed gifts count toward totals, event progress, impact numbers and reports. The receipt email is queued once, so the queue worker must be running.
+- **Child sponsorships** use the same keys. The sponsor pays the first month at checkout, and the sponsorship becomes active once Paystack confirms it. This needs `APP_CURRENCY` and `PAYSTACK_CURRENCY` to be the same; if they differ, the form only takes a pledge, as before.
+- **Automatic monthly payments:** sponsors who agree have their card charged on each due date by `sponsorships:charge-due` (daily at 07:00, so the scheduler must be running). A failed charge is tried up to 3 times, 3 days apart, and then switched off, with an email to the sponsor. Mobile Money can't repeat automatically; those sponsors get a payment link in their reminder email. Changing a sponsor's monthly amount switches automatic payments off until they agree again.
+- Saved card tokens are encrypted with `APP_KEY`. If that key changes, sponsors must set up automatic payments again.
 - Run `php artisan config:cache` after changing any of these values.
 
 ## Instagram auto-sync

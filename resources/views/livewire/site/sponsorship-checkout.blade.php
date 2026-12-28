@@ -4,7 +4,14 @@
             <span class="mx-auto flex size-16 items-center justify-center rounded-full bg-brand-50 text-3xl text-label" aria-hidden="true">✓</span>
             <p class="eyebrow mt-7">{{ __('Thank you for caring') }}</p>
             <h1 class="mt-4 text-4xl text-heading sm:text-5xl">{{ __('Sponsorship request received') }}</h1>
-            <p class="mx-auto mt-6 max-w-xl text-lg leading-8 text-ink-500">{{ __('Our team will follow up with you about your request and the next steps. No payment has been taken and no recurring charge has been set up.') }}</p>
+            @if ($payUrl)
+                <p class="mx-auto mt-6 max-w-xl text-lg leading-8 text-ink-500">{{ __('Your request is saved, but we could not reach the payment provider. No payment has been taken. You can try paying again now, or our team will contact you.') }}</p>
+                <a href="{{ $payUrl }}" class="btn btn-primary btn-lg mt-8">{{ __('Try payment again') }}</a>
+            @elseif ($payOnline)
+                <p class="mx-auto mt-6 max-w-xl text-lg leading-8 text-ink-500">{{ __('We have your request. If you are not taken to the payment page, our team will contact you about the next steps.') }}</p>
+            @else
+                <p class="mx-auto mt-6 max-w-xl text-lg leading-8 text-ink-500">{{ __('Our team will follow up with you about your request and the next steps. No payment has been taken and no recurring charge has been set up.') }}</p>
+            @endif
             <a href="{{ route('sponsor-a-child.show', $child->public_sponsorship_slug) }}" class="mt-9 inline-flex rounded-full bg-gold-500 px-7 py-4 text-sm font-bold text-white hover:bg-heading hover:text-surface">{{ __('Back to :v1', ['v1' => $child->public_display_name]) }}</a>
             <a href="{{ route('sponsor-a-child') }}" class="mt-6 block text-sm font-semibold text-label underline underline-offset-4">{{ __('Meet the children') }}</a>
         </section>
@@ -44,12 +51,12 @@
                                 <div class="flex justify-between gap-4"><dt>{{ __('Monthly pledge') }}</dt><dd class="shrink-0 font-semibold tabular-nums">{{ \App\Support\Money::fromCents($monthlyCents, 2) }}</dd></div>
                                 <div class="flex justify-between gap-4"><dt>{{ __('One-time gift') }}</dt><dd class="shrink-0 tabular-nums">{{ \App\Support\Money::fromCents($giftCents, 2) }}</dd></div>
                                 <div class="flex justify-between gap-4 border-t border-brand-100 pt-3"><dt>{{ __('First-month pledge') }}</dt><dd class="shrink-0 font-semibold tabular-nums">{{ \App\Support\Money::fromCents($firstMonthCents, 2) }}</dd></div>
-                                <div class="flex justify-between gap-4 font-bold text-heading"><dt>{{ __('Due today') }}</dt><dd class="shrink-0 tabular-nums">{{ \App\Support\Money::fromCents(0, 2) }}</dd></div>
+                                <div class="flex justify-between gap-4 font-bold text-heading"><dt>{{ __('Due today') }}</dt><dd class="shrink-0 tabular-nums">{{ \App\Support\Money::fromCents($payOnline ? $firstMonthCents : 0, 2) }}</dd></div>
                             </dl>
-                            <p class="mt-4 text-xs leading-6 text-ink-500">{{ __('No payment is taken. Our team will confirm your request.') }}</p>
+                            <p class="mt-4 text-xs leading-6 text-ink-500">{{ $payOnline ? __('You will pay securely with Paystack after reviewing your details.') : __('No payment is taken. Our team will confirm your request.') }}</p>
                         </section>
                         <button type="submit" wire:loading.attr="disabled" wire:target="review" class="btn btn-primary btn-lg mt-9 w-full disabled:opacity-50"><span wire:loading.remove wire:target="review">{{ __('Continue to review') }}</span><span wire:loading wire:target="review">{{ __('Checking your details…') }}</span><span aria-hidden="true">→</span></button>
-                        <p class="mt-4 text-center text-xs leading-6 text-ink-500">{{ __('You can review everything before submitting. No payment is taken.') }}</p>
+                        <p class="mt-4 text-center text-xs leading-6 text-ink-500">{{ $payOnline ? __('You can review everything before paying.') : __('You can review everything before submitting. No payment is taken.') }}</p>
                     </form>
                 @else
                     <form wire:submit="submit" class="mt-9">
@@ -60,9 +67,12 @@
                             @if ($phone)<div><dt class="text-ink-500">{{ __('Phone') }}</dt><dd class="mt-1 text-heading">{{ __($phone) }}</dd></div>@endif
                             <div><dt class="text-ink-500">{{ __('Address') }}</dt><dd class="mt-1 break-words leading-7 text-heading">{{ implode(', ', array_filter([$address, $addressLine2, $city, $region, $postalCode, $country])) }}</dd></div>
                         </dl>
-                        <label class="mt-7 flex cursor-pointer items-start gap-3 text-sm leading-7 text-heading-soft"><input type="checkbox" wire:model="consent" class="mt-1.5 size-5 shrink-0 rounded border-brand-200 accent-heading"> <span>{{ __('I agree that the foundation may contact me about this sponsorship request. I understand that my pledge is subject to confirmation and no payment will be taken today.') }}</span></label>
+                        <label class="mt-7 flex cursor-pointer items-start gap-3 text-sm leading-7 text-heading-soft"><input type="checkbox" wire:model="consent" class="mt-1.5 size-5 shrink-0 rounded border-brand-200 accent-heading"> <span>{{ $payOnline ? __('I agree that the foundation may contact me about this sponsorship.') : __('I agree that the foundation may contact me about this sponsorship request. I understand that my pledge is subject to confirmation and no payment will be taken today.') }}</span></label>
                         @error('consent')<p role="alert" class="mt-2 text-sm text-gold-600">{{ $message }}</p>@enderror
-                        <button type="submit" wire:loading.attr="disabled" wire:target="submit" class="btn btn-primary btn-lg mt-8 w-full disabled:opacity-50"><span wire:loading.remove wire:target="submit">{{ __('Submit sponsorship request') }}</span><span wire:loading wire:target="submit">{{ __('Submitting your request…') }}</span></button>
+                        @if ($payOnline)
+                            <label class="mt-5 flex cursor-pointer items-start gap-3 text-sm leading-7 text-heading-soft"><input type="checkbox" wire:model="autopay" class="mt-1.5 size-5 shrink-0 rounded border-brand-200 accent-heading"> <span>{{ __('Charge my card :v1 automatically every month. I can stop at any time.', ['v1' => \App\Support\Money::fromCents($monthlyCents, 2)]) }} <span class="text-ink-500">{{ __('Optional. Without this, we email you a reminder each month. Mobile Money payments cannot repeat automatically.') }}</span></span></label>
+                        @endif
+                        <button type="submit" wire:loading.attr="disabled" wire:target="submit" class="btn btn-primary btn-lg mt-8 w-full disabled:opacity-50"><span wire:loading.remove wire:target="submit">{{ $payOnline ? __('Continue to secure payment') : __('Submit sponsorship request') }}</span><span wire:loading wire:target="submit">{{ __('Submitting your request…') }}</span></button>
                     </form>
                 @endif
             </section>
@@ -108,9 +118,13 @@
                         <div class="flex items-baseline justify-between gap-4"><dt>{{ __('Monthly pledge') }}</dt><dd class="shrink-0 font-semibold tabular-nums">{{ \App\Support\Money::fromCents($monthlyCents, 2) }}</dd></div>
                         <div class="flex items-baseline justify-between gap-4"><dt>{{ __('One-time gift') }}</dt><dd class="shrink-0 tabular-nums">{{ \App\Support\Money::fromCents($giftCents, 2) }}</dd></div>
                         <div class="flex items-baseline justify-between gap-4 border-t border-cream-300 pt-4"><dt>{{ __('First-month pledge') }}</dt><dd class="shrink-0 font-semibold tabular-nums">{{ \App\Support\Money::fromCents($firstMonthCents, 2) }}</dd></div>
-                        <div class="flex items-baseline justify-between gap-4 text-xl font-bold text-heading"><dt>{{ __('Due today') }}</dt><dd class="shrink-0 tabular-nums">{{ \App\Support\Money::fromCents(0, 2) }}</dd></div>
+                        <div class="flex items-baseline justify-between gap-4 text-xl font-bold text-heading"><dt>{{ __('Due today') }}</dt><dd class="shrink-0 tabular-nums">{{ \App\Support\Money::fromCents($payOnline ? $firstMonthCents : 0, 2) }}</dd></div>
                     </dl>
-                    <div class="mt-7 border-l-2 border-heading bg-surface px-5 py-4"><p class="text-sm font-semibold text-heading">{{ __('A pledge today. A conversation next.') }}</p><p class="mt-2 text-sm leading-6 text-ink-500">{{ __('No payments are processed here yet. Our team will contact you to confirm your request and discuss payment arrangements. No recurring charge is set up.') }}</p></div>
+                    @if ($payOnline)
+                        <div class="mt-7 border-l-2 border-heading bg-surface px-5 py-4"><p class="text-sm font-semibold text-heading">{{ __('Secure payment with Paystack') }}</p><p class="mt-2 text-sm leading-6 text-ink-500">{{ __('Pay your first month by card or Mobile Money. Your sponsorship starts as soon as the payment is confirmed.') }}</p></div>
+                    @else
+                        <div class="mt-7 border-l-2 border-heading bg-surface px-5 py-4"><p class="text-sm font-semibold text-heading">{{ __('A pledge today. A conversation next.') }}</p><p class="mt-2 text-sm leading-6 text-ink-500">{{ __('No payments are processed here yet. Our team will contact you to confirm your request and discuss payment arrangements. No recurring charge is set up.') }}</p></div>
+                    @endif
                     <p class="mt-6 text-xs leading-6 text-ink-500">{{ __('Every connection is coordinated by the foundation, with the child’s wellbeing and family’s privacy at its heart.') }}</p>
                 </div>
             </aside>

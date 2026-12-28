@@ -6,6 +6,7 @@ use App\Enums\DonationStatus;
 use App\Enums\PaymentMethod;
 use App\Mail\DonationReceipt;
 use App\Models\Donation;
+use Carbon\CarbonInterface;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -96,6 +97,46 @@ class PaystackService
     }
 
     /**
+     * Charge a saved card for a pending donation, with nobody at a checkout page.
+     *
+     * @return array<string, mixed>|null the transaction data, or null if the outcome is unknown
+     */
+    public function chargeAuthorization(Donation $donation, string $authorizationCode): ?array
+    {
+        try {
+            $response = $this->client()->timeout(30)->post('/transaction/charge_authorization', [
+                'email' => $donation->donor_email,
+                'amount' => $donation->amount_cents,
+                'currency' => $donation->currency,
+                'authorization_code' => $authorizationCode,
+                'reference' => $donation->external_reference,
+                'metadata' => [
+                    'donation_id' => $donation->id,
+                    'sponsorship_id' => $donation->sponsorship_id,
+                ],
+            ]);
+        } catch (Throwable $exception) {
+            Log::warning('Paystack saved-card charge request failed.', ['donation_id' => $donation->id, 'error' => $exception->getMessage()]);
+
+            return null;
+        }
+
+        $data = $response->json('data');
+
+        if (! $response->successful() || $response->json('status') !== true || ! is_array($data)) {
+            Log::warning('Paystack saved-card charge was refused.', [
+                'donation_id' => $donation->id,
+                'http_status' => $response->status(),
+                'message' => $response->json('message'),
+            ]);
+
+            return null;
+        }
+
+        return $data;
+    }
+
+    /**
      * Check a webhook's x-paystack-signature: an HMAC SHA512 of the raw body keyed with the secret key.
      */
     public function hasValidSignature(string $rawBody, ?string $signature): bool
@@ -127,8 +168,9 @@ class PaystackService
         }
 
         $newlyCompleted = false;
+        $sponsorshipOutcome = null;
 
-        $donation = DB::transaction(function () use ($transaction, $reference, &$newlyCompleted): ?Donation {
+        $donation = DB::transaction(function () use ($transaction, $reference, &$newlyCompleted, &$sponsorshipOutcome): ?Donation {
             $donation = Donation::query()
                 ->anyStatus()
                 ->where('external_reference', $reference)
@@ -166,6 +208,10 @@ class PaystackService
                     : PaymentMethod::Card->value,
             ]);
 
+            if ($donation->sponsorship_id !== null) {
+                $sponsorshipOutcome = app(SponsorshipBillingService::class)->applyPayment($donation, $transaction);
+            }
+
             $newlyCompleted = true;
 
             return $donation;
@@ -173,6 +219,10 @@ class PaystackService
 
         if ($newlyCompleted && filled($donation->donor_email)) {
             Mail::queue(new DonationReceipt($donation->fresh('event')));
+        }
+
+        if ($newlyCompleted && $donation->sponsorship_id !== null) {
+            app(SponsorshipBillingService::class)->notify($donation, $sponsorshipOutcome);
         }
 
         return $donation;
@@ -192,7 +242,7 @@ class PaystackService
     /**
      * @param  array<string, mixed>  $transaction
      */
-    protected function paidAt(array $transaction): Carbon
+    protected function paidAt(array $transaction): CarbonInterface
     {
         try {
             return filled($transaction['paid_at'] ?? null)

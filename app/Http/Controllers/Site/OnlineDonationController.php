@@ -29,7 +29,7 @@ class OnlineDonationController extends Controller
 
         $donation = $reference === '' ? null : Donation::query()
             ->anyStatus()
-            ->with('event')
+            ->with(['event', 'sponsorship.beneficiary'])
             ->where('external_reference', $reference)
             ->first();
 
@@ -40,7 +40,9 @@ class OnlineDonationController extends Controller
         return view('site.donate-result', [
             'donation' => $donation,
             'status' => $donation?->status ?? DonationStatus::Failed,
-            'retryUrl' => route('donate', array_filter(['event' => $donation?->event?->slug])).'#give-online',
+            'sponsorship' => $donation?->sponsorship()->with('beneficiary')->first(),
+            'retryUrl' => $donation?->sponsorship?->manageUrl()
+                ?? route('donate', array_filter(['event' => $donation?->event?->slug])).'#give-online',
         ]);
     }
 

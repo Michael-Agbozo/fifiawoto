@@ -30,7 +30,9 @@ class SendSponsorshipReminders extends Command
                 $due = $sponsorship->next_due_on;
                 $isUpcoming = $due->between(today(), today()->addDays(self::DAYS_BEFORE_DUE))
                     && ! $sponsorship->due_reminder_sent_for?->equalTo($due);
-                $isOverdue = $due->lte(today()->subDays(self::DAYS_OVERDUE))
+                // Failed automatic payments send their own email.
+                $isOverdue = ! $sponsorship->hasAutopay()
+                    && $due->lte(today()->subDays(self::DAYS_OVERDUE))
                     && ! $sponsorship->overdue_reminder_sent_for?->equalTo($due);
 
                 if (! $isUpcoming && ! $isOverdue) {

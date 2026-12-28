@@ -8,6 +8,7 @@ use App\Http\Controllers\Site\PageController;
 use App\Http\Controllers\Site\PostController;
 use App\Http\Controllers\Site\SitemapController;
 use App\Http\Controllers\Site\SponsorshipController;
+use App\Http\Controllers\Site\SponsorshipPaymentController;
 use App\Http\Controllers\Site\SponsorshipReminderController;
 use App\Http\Middleware\SetLocale;
 use Illuminate\Http\Request;
@@ -48,6 +49,12 @@ Route::prefix('newsletter')->as('newsletter.')->middleware('signed')->group(func
     Route::post('/unsubscribe/{subscriber}', [NewsletterController::class, 'unsubscribe'])->name('unsubscribe.confirm');
     Route::get('/resubscribe/{subscriber}', [NewsletterController::class, 'showResubscribe'])->name('resubscribe');
     Route::post('/resubscribe/{subscriber}', [NewsletterController::class, 'resubscribe'])->name('resubscribe.confirm');
+});
+
+Route::prefix('my-sponsorship/{sponsorship}')->as('sponsorship.')->middleware(['signed', 'throttle:20,1'])->group(function () {
+    Route::get('/', [SponsorshipPaymentController::class, 'show'])->name('manage');
+    Route::post('/pay', [SponsorshipPaymentController::class, 'pay'])->name('pay');
+    Route::post('/stop-automatic-payments', [SponsorshipPaymentController::class, 'stopAutopay'])->name('autopay.stop');
 });
 
 Route::prefix('sponsorship-reminders')->as('sponsorship-reminders.')->middleware('signed')->group(function () {
