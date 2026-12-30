@@ -247,3 +247,16 @@ it('orders gifts received at the same moment newest id first', function () {
 
     expect($ids)->toBe([$second->id, $first->id]);
 });
+
+it('lists online gifts with their status, filters by status and counts only completed gifts', function () {
+    Donation::factory()->create(['donor_name' => 'Completed Donor', 'amount_cents' => 10000]);
+    Donation::factory()->pending()->create(['donor_name' => 'Pending Donor', 'amount_cents' => 50000, 'currency' => 'USD']);
+
+    Livewire::test('admin.donations')
+        ->assertSee('Completed Donor')
+        ->assertSee('Pending Donor')
+        ->assertSet('totals.filtered', 10000)
+        ->set('statusFilter', 'pending')
+        ->assertSee('Pending Donor')
+        ->assertDontSee('Completed Donor');
+});

@@ -3,6 +3,7 @@
 namespace App\Mail;
 
 use App\Models\Sponsorship;
+use App\Services\SponsorshipBillingService;
 use Illuminate\Bus\Queueable;
 use Illuminate\Mail\Mailable;
 use Illuminate\Mail\Mailables\Content;
@@ -33,6 +34,8 @@ class SponsorshipActivated extends Mailable
             markdown: 'emails.sponsorship-activated',
             with: [
                 'childName' => $this->sponsorship->beneficiary->public_display_name,
+                'hasPaid' => $this->sponsorship->payments()->exists(),
+                'canPayOnline' => SponsorshipBillingService::canPayOnline($this->sponsorship),
                 'stopRemindersUrl' => URL::signedRoute('sponsorship-reminders.stop', ['sponsorship' => $this->sponsorship]),
             ],
         );

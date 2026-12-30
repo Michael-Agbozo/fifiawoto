@@ -1,9 +1,12 @@
 <?php
 
+use App\Enums\DonationStatus;
 use App\Enums\PaymentMethod;
 use App\Mail\DonationReceipt;
+use App\Mail\GivingStatementMail;
 use App\Models\Donation;
 use App\Models\Event;
+use App\Services\GivingStatementService;
 use App\Support\Audit;
 use App\Support\CsvCell;
 use App\Support\Money;
@@ -38,6 +41,13 @@ new class extends Component
 
     public string $search = '';
 
+    public string $statusFilter = '';
+
+    // Annual giving statements
+    public bool $showStatements = false;
+
+    public int $statementYear = 0;
+
     // Form fields
     #[Validate('required|string|max:120')]
     public string $donor_name = '';
@@ -71,6 +81,8 @@ new class extends Component
         abort_unless(auth()->user()?->canDo('donations', 'view'), 403);
 
         $this->currency = Money::baseCurrency();
+        $lastYear = (int) now()->subYear()->format('Y');
+        $this->statementYear = in_array($lastYear, $this->statementYears, true) ? $lastYear : $this->statementYears[0];
     }
 
     /**
@@ -101,7 +113,7 @@ new class extends Component
     {
         abort_unless(auth()->user()?->canDo('donations', 'update'), 403);
 
-        $d = Donation::query()->findOrFail($id);
+        $d = Donation::query()->anyStatus()->findOrFail($id);
         $this->editingId = $d->id;
         $this->donor_name = $d->donor_name;
         $this->donor_email = (string) $d->donor_email;
@@ -141,7 +153,7 @@ new class extends Component
 
         if ($this->editingId) {
             // Save through the model so the received_at date cast is applied consistently.
-            $donation = Donation::query()->findOrFail($this->editingId);
+            $donation = Donation::query()->anyStatus()->findOrFail($this->editingId);
             $donation->update($payload);
             if ($changes = Audit::changes($donation, ['amount_cents', 'currency', 'payment_method', 'event_id', 'received_at', 'donor_name'])) {
                 Audit::record('donation.updated', "Updated the gift from {$donation->donor_name}.", $donation, $changes);
@@ -182,7 +194,7 @@ new class extends Component
     {
         abort_unless(auth()->user()?->canDo('donations', 'delete'), 403);
 
-        $d = Donation::query()->findOrFail($id);
+        $d = Donation::query()->anyStatus()->findOrFail($id);
         $name = $d->donor_name;
         $d->delete();
 
@@ -211,7 +223,7 @@ new class extends Component
 
         return response()->streamDownload(function () use ($rows) {
             $out = fopen('php://output', 'w');
-            fputcsv($out, ['Received at', 'Donor name', 'Donor email', 'Amount', 'Currency', 'Payment method', 'Event', 'External reference', 'Notes']);
+            fputcsv($out, ['Received at', 'Donor name', 'Donor email', 'Amount', 'Currency', 'Payment method', 'Status', 'Event', 'External reference', 'Notes']);
             foreach ($rows as $d) {
                 fputcsv($out, CsvCell::row([
                     $d->received_at?->toDateString(),
@@ -220,6 +232,7 @@ new class extends Component
                     number_format($d->amount_cents / 100, 2),
                     $d->currency,
                     $d->payment_method,
+                    $d->status->label(),
                     $d->event?->title,
                     $d->external_reference,
                     $d->notes,
@@ -249,6 +262,111 @@ new class extends Component
         $this->resetPage();
     }
 
+    public function updatedStatusFilter(): void
+    {
+        $this->resetPage();
+    }
+
+    public function openStatements(): void
+    {
+        abort_unless(auth()->user()?->canDo('donations', 'view'), 403);
+
+        $this->showStatements = true;
+    }
+
+    public function closeStatements(): void
+    {
+        $this->showStatements = false;
+    }
+
+    /**
+     * Download one donor's annual giving statement as a PDF.
+     */
+    public function downloadStatement(string $email, GivingStatementService $statements): StreamedResponse
+    {
+        abort_unless(auth()->user()?->canDo('donations', 'view'), 403);
+
+        $year = $this->validatedStatementYear();
+        $pdf = $statements->pdf($email, $year);
+        abort_if($pdf === null, 404);
+
+        return response()->streamDownload(fn () => print ($pdf->output()), GivingStatementService::filename($email, $year), [
+            'Content-Type' => 'application/pdf',
+        ]);
+    }
+
+    /**
+     * Queue one donor's statement email.
+     */
+    public function emailStatement(string $email, GivingStatementService $statements): void
+    {
+        abort_unless(auth()->user()?->canDo('donations', 'update'), 403);
+
+        $year = $this->validatedStatementYear();
+        $donor = $statements->donors($year)->firstWhere('email', mb_strtolower(trim($email)));
+        abort_if($donor === null, 404);
+
+        Mail::queue(new GivingStatementMail($donor['email'], $donor['name'], $year));
+
+        Audit::record('donation.statements_emailed', "Emailed the {$year} giving statement to {$donor['name']}.", null, [
+            'year' => $year,
+            'recipients' => 1,
+        ]);
+
+        $this->flashMessage = "Queued the {$year} statement for {$donor['name']}.";
+    }
+
+    /**
+     * Queue a statement email for every donor who gave (with an email address) in the year.
+     */
+    public function emailAllStatements(GivingStatementService $statements): void
+    {
+        abort_unless(auth()->user()?->canDo('donations', 'update'), 403);
+
+        $year = $this->validatedStatementYear();
+        $donors = $statements->donors($year);
+
+        foreach ($donors as $donor) {
+            Mail::queue(new GivingStatementMail($donor['email'], $donor['name'], $year));
+        }
+
+        Audit::record('donation.statements_emailed', "Emailed the {$year} giving statement to {$donors->count()} donor(s).", null, [
+            'year' => $year,
+            'recipients' => $donors->count(),
+        ]);
+
+        $this->flashMessage = "Queued {$year} statements for {$donors->count()} donor(s).";
+    }
+
+    protected function validatedStatementYear(): int
+    {
+        $this->validateOnly('statementYear', ['statementYear' => ['required', 'integer', 'min:2000', 'max:'.now()->format('Y')]]);
+
+        return $this->statementYear;
+    }
+
+    /**
+     * @return \Illuminate\Support\Collection<int, array{email: string, name: string, gift_count: int, totals: array<string, int>}>
+     */
+    #[Computed]
+    public function statementDonors()
+    {
+        if (! $this->showStatements) {
+            return collect();
+        }
+
+        return app(GivingStatementService::class)->donors($this->statementYear);
+    }
+
+    /**
+     * @return array<int, int>
+     */
+    #[Computed]
+    public function statementYears(): array
+    {
+        return app(GivingStatementService::class)->years();
+    }
+
     protected function resetForm(): void
     {
         $this->editingId = null;
@@ -266,7 +384,11 @@ new class extends Component
      */
     protected function buildQuery()
     {
-        $query = Donation::query()->with('event');
+        $query = Donation::query()->anyStatus()->with('event');
+
+        if ($status = DonationStatus::tryFrom($this->statusFilter)) {
+            $query->where('status', $status->value);
+        }
 
         if (filled($this->eventFilter)) {
             $query->where('event_id', $this->eventFilter);
@@ -317,7 +439,8 @@ new class extends Component
     #[Computed]
     public function totals(): array
     {
-        $filtered = (int) $this->buildQuery()->inBaseCurrency()->sum('amount_cents');
+        // Money totals only ever include completed gifts; pending/failed online attempts are listed but not counted.
+        $filtered = (int) $this->buildQuery()->where('status', DonationStatus::Succeeded->value)->inBaseCurrency()->sum('amount_cents');
         $all = (int) Donation::query()->inBaseCurrency()->sum('amount_cents');
 
         return [
@@ -368,6 +491,12 @@ new class extends Component
                     <option value="{{ $id }}">{{ $title }}</option>
                 @endforeach
             </select>
+            <select wire:model.live="statusFilter" title="Payment status" class="rounded-xl border border-cream-300 bg-surface px-3 py-2 text-xs font-semibold text-ink-700 transition hover:border-heading hover:text-heading focus:border-heading focus:outline-none focus:ring-2 focus:ring-heading/15">
+                <option value="">All statuses</option>
+                @foreach (\App\Enums\DonationStatus::options() as $value => $label)
+                    <option value="{{ $value }}">{{ $label }}</option>
+                @endforeach
+            </select>
             <input type="date" wire:model.live="fromDate" title="From date" class="rounded-xl border border-cream-300 bg-surface px-3 py-2 text-xs text-ink-700 focus:border-heading focus:outline-none focus:ring-2 focus:ring-heading/15">
             <input type="date" wire:model.live="toDate" title="To date" class="rounded-xl border border-cream-300 bg-surface px-3 py-2 text-xs text-ink-700 focus:border-heading focus:outline-none focus:ring-2 focus:ring-heading/15">
             <input type="search" wire:model.live.debounce.300ms="search" placeholder="Name, email, reference" class="w-56 rounded-xl border border-cream-300 bg-surface px-3 py-2 text-xs text-ink-900 placeholder-ink-500/70 focus:border-heading focus:outline-none focus:ring-2 focus:ring-heading/15">
@@ -384,8 +513,12 @@ new class extends Component
                     <svg class="size-4 text-heading" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2M7 11l5 5 5-5M12 4v12"/></svg>
                     Download CSV
                 </button>
-                @if (filled($eventFilter) || filled($fromDate) || filled($toDate) || filled($search))
-                    <button type="button" wire:click="$reset('eventFilter','fromDate','toDate','search')" @click="open = false" class="flex w-full items-center gap-3 px-4 py-2.5 text-left text-sm text-ink-700 transition hover:bg-cream-100 hover:text-heading">
+                <button type="button" wire:click="openStatements" @click="open = false" class="flex w-full items-center gap-3 px-4 py-2.5 text-left text-sm text-ink-700 transition hover:bg-cream-100 hover:text-heading">
+                    <svg class="size-4 text-heading" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12h6m-6 4h6M7 3h7l5 5v11a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z"/></svg>
+                    Annual statements
+                </button>
+                @if (filled($eventFilter) || filled($fromDate) || filled($toDate) || filled($search) || filled($statusFilter))
+                    <button type="button" wire:click="$reset('eventFilter','fromDate','toDate','search','statusFilter')" @click="open = false" class="flex w-full items-center gap-3 px-4 py-2.5 text-left text-sm text-ink-700 transition hover:bg-cream-100 hover:text-heading">
                         <svg class="size-4 text-ink-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18 18 6M6 6l12 12"/></svg>
                         Clear all filters
                     </button>
@@ -481,6 +614,70 @@ new class extends Component
         </form>
     </x-admin.modal>
 
+    <x-admin.modal :show="$showStatements" title="Annual giving statements" subtitle="One PDF per donor (matched by email) listing that year's completed gifts." onClose="closeStatements" size="xl">
+        <div class="space-y-5">
+            <div class="flex flex-wrap items-end justify-between gap-3">
+                <div>
+                    <label for="statement-year" class="block text-xs font-semibold uppercase tracking-[0.22em] text-label">Year</label>
+                    <select id="statement-year" wire:model.live="statementYear" class="mt-2 rounded-lg border border-cream-300 bg-surface px-3 py-2.5 text-sm text-ink-900 focus:border-gold-500 focus:outline-none focus:ring-2 focus:ring-gold-500/30">
+                        @foreach ($this->statementYears as $year)
+                            <option value="{{ $year }}">{{ $year }}</option>
+                        @endforeach
+                    </select>
+                    @error('statementYear') <p class="mt-1 text-xs text-red-600">{{ $message }}</p> @enderror
+                </div>
+                @if (auth()->user()->canDo('donations', 'update') && $this->statementDonors->isNotEmpty())
+                    <button type="button" wire:click="emailAllStatements" wire:confirm="Email a {{ $statementYear }} statement to all {{ $this->statementDonors->count() }} donor(s)?" wire:loading.attr="disabled" class="btn btn-primary gap-2 px-4 py-2 text-xs disabled:opacity-60">
+                        Email all ({{ $this->statementDonors->count() }})
+                    </button>
+                @endif
+            </div>
+
+            <p class="text-xs text-ink-500">Gifts without a donor email can't be matched to a statement and are left out.</p>
+
+            @if ($this->statementDonors->isEmpty())
+                <div class="rounded-2xl border border-cream-300 p-8 text-center text-sm text-ink-500">No completed gifts with a donor email in {{ $statementYear }}.</div>
+            @else
+                <div class="overflow-hidden rounded-2xl border border-cream-300">
+                    <table class="w-full text-left text-sm">
+                        <thead class="bg-cream-100/60 text-xs font-semibold uppercase tracking-[0.18em] text-ink-500">
+                            <tr>
+                                <th class="px-4 py-3">Donor</th>
+                                <th class="px-4 py-3 text-right">Gifts</th>
+                                <th class="px-4 py-3 text-right">Total</th>
+                                <th class="px-4 py-3 text-right">Statement</th>
+                            </tr>
+                        </thead>
+                        <tbody class="divide-y divide-cream-200">
+                            @foreach ($this->statementDonors as $donor)
+                                <tr wire:key="statement-{{ $donor['email'] }}">
+                                    <td class="px-4 py-3">
+                                        <p class="font-semibold text-ink-900">{{ $donor['name'] }}</p>
+                                        <p class="text-xs text-ink-500">{{ $donor['email'] }}</p>
+                                    </td>
+                                    <td class="px-4 py-3 text-right text-ink-700">{{ $donor['gift_count'] }}</td>
+                                    <td class="px-4 py-3 text-right font-semibold text-ink-900">
+                                        @foreach ($donor['totals'] as $currency => $cents)
+                                            <span class="block">{{ $currency }} {{ number_format($cents / 100, 2) }}</span>
+                                        @endforeach
+                                    </td>
+                                    <td class="px-4 py-3">
+                                        <div class="flex flex-wrap justify-end gap-2">
+                                            <button type="button" wire:click="downloadStatement(@js($donor['email']))" class="btn btn-ghost px-3 py-1.5 text-xs">Download PDF</button>
+                                            @if (auth()->user()->canDo('donations', 'update'))
+                                                <button type="button" wire:click="emailStatement(@js($donor['email']))" wire:loading.attr="disabled" class="btn btn-ghost px-3 py-1.5 text-xs">Email statement</button>
+                                            @endif
+                                        </div>
+                                    </td>
+                                </tr>
+                            @endforeach
+                        </tbody>
+                    </table>
+                </div>
+            @endif
+        </div>
+    </x-admin.modal>
+
     {{-- Table --}}
     <div class="overflow-hidden rounded-3xl border border-cream-300 bg-surface shadow-[0_8px_30px_-15px_rgba(0,4,78,0.08)]">
         @if ($this->donations->isEmpty())
@@ -494,6 +691,7 @@ new class extends Component
                         <th class="px-6 py-3 text-right">Amount</th>
                         <th class="px-6 py-3">Event</th>
                         <th class="px-6 py-3">Method</th>
+                        <th class="px-6 py-3">Status</th>
                         <th class="px-6 py-3 text-right">Action</th>
                     </tr>
                 </thead>
@@ -515,6 +713,12 @@ new class extends Component
                             </td>
                             <td class="px-6 py-4 text-ink-700">{{ $d->event?->title ?? '—' }}</td>
                             <td class="px-6 py-4 text-ink-700">{{ \App\Enums\PaymentMethod::tryFrom($d->payment_method)?->label() ?? $d->payment_method }}</td>
+                            <td class="px-6 py-4">
+                                <span class="inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold ring-1 {{ $d->status->badgeClasses() }}">{{ $d->status->label() }}</span>
+                                @if ($d->paid_at)
+                                    <p class="mt-1 text-xs text-ink-500">Paid online {{ $d->paid_at->format('M j, g:i A') }}</p>
+                                @endif
+                            </td>
                             <td class="px-6 py-4">
                                 <div class="flex items-center justify-end">
                                     @if ($confirmDeleteId === $d->id)

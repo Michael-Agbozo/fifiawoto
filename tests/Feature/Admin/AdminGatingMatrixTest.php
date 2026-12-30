@@ -35,6 +35,7 @@ function adminGatingMatrix(): array
         'admin.testimonials.index' => [...$management, UserRole::FoundationStaff, UserRole::MediaManager],
         'admin.leaders.index' => [...$management, UserRole::FoundationStaff, UserRole::MediaManager],
         'admin.faqs.index' => [...$management, UserRole::FoundationStaff, UserRole::MediaManager],
+        'admin.posts.index' => [...$management, UserRole::FoundationStaff, UserRole::MediaManager],
         'admin.newsletter.index' => [...$management, UserRole::FoundationStaff, UserRole::MediaManager],
         'admin.newsletter.campaigns' => [...$management, UserRole::FoundationStaff, UserRole::MediaManager],
         'admin.analytics.index' => [...$management, UserRole::FoundationStaff, UserRole::MediaManager],

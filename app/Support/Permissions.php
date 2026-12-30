@@ -36,6 +36,7 @@ class Permissions
             'testimonials' => ['label' => 'Testimonials', 'actions' => $crud],
             'leaders' => ['label' => 'Leadership team', 'actions' => $crud],
             'faqs' => ['label' => 'FAQs', 'actions' => $crud],
+            'posts' => ['label' => 'News & stories', 'actions' => $crud],
             'media' => ['label' => 'Media library', 'actions' => $crud],
             'instagram' => ['label' => 'Instagram', 'actions' => $crud],
             'newsletter' => ['label' => 'Newsletter', 'actions' => $crud + ['send' => 'Send']],

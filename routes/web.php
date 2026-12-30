@@ -3,9 +3,12 @@
 use App\Http\Controllers\Site\EventController;
 use App\Http\Controllers\Site\LegalController;
 use App\Http\Controllers\Site\NewsletterController;
+use App\Http\Controllers\Site\OnlineDonationController;
 use App\Http\Controllers\Site\PageController;
+use App\Http\Controllers\Site\PostController;
 use App\Http\Controllers\Site\SitemapController;
 use App\Http\Controllers\Site\SponsorshipController;
+use App\Http\Controllers\Site\SponsorshipPaymentController;
 use App\Http\Controllers\Site\SponsorshipReminderController;
 use App\Http\Middleware\SetLocale;
 use Illuminate\Http\Request;
@@ -20,6 +23,8 @@ Route::get('/volunteer', [PageController::class, 'volunteer'])->name('volunteer'
 Route::get('/apply-for-support', [PageController::class, 'applyForSupport'])->name('apply-for-support');
 Route::get('/contact', [PageController::class, 'contact'])->name('contact');
 Route::get('/donate', [PageController::class, 'donate'])->name('donate');
+Route::get('/donate/online/callback', [OnlineDonationController::class, 'callback'])->middleware('throttle:30,1')->name('donate.callback');
+Route::post('/webhooks/paystack', [OnlineDonationController::class, 'webhook'])->middleware('throttle:120,1')->name('webhooks.paystack');
 Route::get('/testimonials', [PageController::class, 'testimonials'])->name('testimonials');
 Route::get('/media', [PageController::class, 'media'])->name('media');
 Route::get('/media/events/{event:slug}', [PageController::class, 'mediaEvent'])->name('media.event');
@@ -27,6 +32,9 @@ Route::get('/media/collections/{category}', [PageController::class, 'mediaCollec
 
 Route::get('/events', [EventController::class, 'index'])->name('events.index');
 Route::get('/events/{event:slug}', [EventController::class, 'show'])->name('events.show');
+
+Route::get('/news', [PostController::class, 'index'])->name('posts.index');
+Route::get('/news/{post:slug}', [PostController::class, 'show'])->name('posts.show');
 
 Route::post('/language/{locale}', function (Request $request, string $locale) {
     $request->session()->put('locale', $locale);
@@ -41,6 +49,12 @@ Route::prefix('newsletter')->as('newsletter.')->middleware('signed')->group(func
     Route::post('/unsubscribe/{subscriber}', [NewsletterController::class, 'unsubscribe'])->name('unsubscribe.confirm');
     Route::get('/resubscribe/{subscriber}', [NewsletterController::class, 'showResubscribe'])->name('resubscribe');
     Route::post('/resubscribe/{subscriber}', [NewsletterController::class, 'resubscribe'])->name('resubscribe.confirm');
+});
+
+Route::prefix('my-sponsorship/{sponsorship}')->as('sponsorship.')->middleware(['signed', 'throttle:20,1'])->group(function () {
+    Route::get('/', [SponsorshipPaymentController::class, 'show'])->name('manage');
+    Route::post('/pay', [SponsorshipPaymentController::class, 'pay'])->name('pay');
+    Route::post('/stop-automatic-payments', [SponsorshipPaymentController::class, 'stopAutopay'])->name('autopay.stop');
 });
 
 Route::prefix('sponsorship-reminders')->as('sponsorship-reminders.')->middleware('signed')->group(function () {

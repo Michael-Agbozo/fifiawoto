@@ -7,8 +7,10 @@ use App\Mail\NewsletterCampaignMail;
 use App\Models\NewsletterCampaign;
 use App\Models\NewsletterCampaignRecipient;
 use App\Models\NewsletterSubscriber;
+use App\Models\Post;
 use App\Support\Audit;
 use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Str;
 use Livewire\Attributes\Computed;
 use Livewire\Component;
 use Livewire\WithPagination;
@@ -36,6 +38,26 @@ new class extends Component
     public function mount(): void
     {
         abort_unless(auth()->user()?->canDo('newsletter', 'view'), 403);
+
+        $this->prefillFromPost(request()->integer('post'));
+    }
+
+    /** Opened from a published story ("?post=ID"): start a draft that points readers to it. */
+    protected function prefillFromPost(int $postId): void
+    {
+        if ($postId === 0 || ! auth()->user()?->canDo('newsletter', 'create')) {
+            return;
+        }
+
+        $post = Post::query()->published()->find($postId);
+
+        if (! $post) {
+            return;
+        }
+
+        $this->subject = Str::limit($post->title, 150, '');
+        $this->body = '## '.$post->title."\n\n".$post->summary(400)."\n\n[Read the full story](".route('posts.show', $post).')';
+        $this->showForm = true;
     }
 
     public function startCreate(): void

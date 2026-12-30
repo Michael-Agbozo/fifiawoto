@@ -2,18 +2,24 @@
 
 use App\Enums\PaymentMethod;
 use App\Enums\SponsorshipStatus;
+use App\Enums\SponsorshipUpdateStatus;
 use App\Mail\DonationReceipt;
 use App\Mail\SponsorshipActivated;
 use App\Mail\SponsorshipReminder;
+use App\Mail\SponsorUpdate;
 use App\Models\Beneficiary;
 use App\Models\Donation;
 use App\Models\Sponsorship;
+use App\Models\SponsorshipPhoto;
+use App\Models\SponsorshipUpdate;
 use App\Support\Audit;
 use App\Support\Money;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
 use Livewire\Attributes\Computed;
 use Livewire\Component;
@@ -70,6 +76,20 @@ new class extends Component
 
     public string $payment_reference = '';
 
+    // Send update
+    public ?int $updatingId = null;
+
+    public string $update_subject = '';
+
+    public string $update_message = '';
+
+    /** @var array<int, int|string> */
+    public array $update_photo_ids = [];
+
+    public bool $update_include_sensitive = false;
+
+    public bool $update_previewing = false;
+
     public ?int $viewingId = null;
 
     public ?int $confirmDeleteId = null;
@@ -120,6 +140,7 @@ new class extends Component
     {
         $this->resetForm();
         $this->reset(['activatingId', 'payingId', 'viewingId', 'confirmDeleteId']);
+        $this->resetUpdateForm();
     }
 
     /**
@@ -153,12 +174,15 @@ new class extends Component
         ];
 
         if ($existing) {
+            $hadAutopay = $existing->hasAutopay();
             $existing->update($payload + ['started_on' => $data['started_on'] ?: null]);
             if ($changes = Audit::changes($existing, ['monthly_amount_cents', 'reminders_enabled', 'started_on', 'sponsor_name'])) {
                 Audit::record('sponsorship.updated', "Updated {$existing->sponsor_name}'s sponsorship.", $existing, $changes);
             }
             $existing->syncNextDueOn();
-            $this->flashMessage = "Updated {$data['sponsor_name']}.";
+            $this->flashMessage = "Updated {$data['sponsor_name']}.".($hadAutopay && ! $existing->hasAutopay()
+                ? ' Automatic payments are now off because the amount changed. The sponsor can agree to the new amount from the link in their reminder email.'
+                : '');
             $this->resetForm();
 
             return;
@@ -255,6 +279,16 @@ new class extends Component
         $this->flashMessage = "Ended {$sponsorship->sponsor_name}'s sponsorship. The child shows as available again.";
     }
 
+    public function stopAutopay(int $id): void
+    {
+        abort_unless(auth()->user()?->canDo('sponsorships', 'update'), 403);
+
+        $sponsorship = Sponsorship::query()->active()->findOrFail($id);
+        $sponsorship->clearAutopay();
+        Audit::record('sponsorship.autopay_stopped', "Switched off automatic payments for {$sponsorship->sponsor_name}.", $sponsorship);
+        $this->flashMessage = "Automatic payments are off for {$sponsorship->sponsor_name}. Their sponsorship is still active.";
+    }
+
     public function startPayment(int $id): void
     {
         abort_unless(auth()->user()?->canDo('sponsorships', 'update') && auth()->user()->canDo('donations', 'create'), 403);
@@ -331,6 +365,127 @@ new class extends Component
         $this->flashMessage = "Reminder sent to {$sponsorship->sponsor_name}.";
     }
 
+    public function startUpdate(int $id): void
+    {
+        abort_unless(auth()->user()?->canDo('sponsorships', 'update'), 403);
+
+        $sponsorship = Sponsorship::query()->with('beneficiary')->findOrFail($id);
+
+        if (! $sponsorship->canReceiveUpdates()) {
+            $this->errorMessage = 'Updates can only be sent to active sponsors with an email address.';
+
+            return;
+        }
+
+        $this->resetUpdateForm();
+        $this->updatingId = $sponsorship->id;
+        $this->update_subject = 'An update on '.$sponsorship->beneficiary->publicFirstName();
+    }
+
+    public function updatedUpdateIncludeSensitive(): void
+    {
+        $this->update_photo_ids = array_values(array_intersect(
+            array_map('intval', $this->update_photo_ids),
+            $this->updatePhotos->modelKeys(),
+        ));
+    }
+
+    public function previewUpdate(): void
+    {
+        abort_unless(auth()->user()?->canDo('sponsorships', 'update'), 403);
+
+        $this->validateUpdate();
+        $this->update_previewing = true;
+    }
+
+    public function editUpdate(): void
+    {
+        $this->update_previewing = false;
+    }
+
+    /**
+     * Email the update now. Chosen photos are re-checked against the child's gallery,
+     * guardian consent and the sensitive-photo opt-in before anything is stored or sent.
+     */
+    public function sendUpdate(): void
+    {
+        abort_unless(auth()->user()?->canDo('sponsorships', 'update'), 403);
+
+        $data = $this->validateUpdate();
+        $sponsorship = Sponsorship::query()->with('beneficiary')->findOrFail($this->updatingId);
+
+        if (! $sponsorship->canReceiveUpdates()) {
+            $this->resetUpdateForm();
+            $this->errorMessage = 'Updates can only be sent to active sponsors with an email address.';
+
+            return;
+        }
+
+        $photos = $this->updatePhotos->whereIn('id', array_map('intval', $data['update_photo_ids'] ?? []))->values();
+        $totalBytes = $photos->sum(fn (SponsorshipPhoto $photo): int => (int) rescue(fn () => Storage::disk('public')->size($photo->path), 0, false));
+
+        if ($totalBytes > SponsorshipUpdate::MAX_ATTACHMENT_BYTES) {
+            $this->update_previewing = false;
+            $this->addError('update_photo_ids', 'These photos are too large to email together. Choose fewer photos.');
+
+            return;
+        }
+
+        $update = $sponsorship->updates()->create([
+            'subject' => $data['update_subject'],
+            'message' => $data['update_message'],
+            'photo_ids' => $photos->modelKeys(),
+            'sent_by' => auth()->id(),
+            'sent_at' => now(),
+            'status' => SponsorshipUpdateStatus::Sent,
+        ]);
+
+        try {
+            Mail::to($sponsorship->sponsor_email)->queue(new SponsorUpdate($update));
+        } catch (Throwable $exception) {
+            report($exception);
+            $update->update(['status' => SponsorshipUpdateStatus::Failed]);
+        }
+
+        Audit::record('sponsorship.update_sent', "Sent an update to {$sponsorship->sponsor_name} about beneficiary #{$sponsorship->beneficiary_id}.", $sponsorship, [
+            'sponsorship_update_id' => $update->id,
+            'beneficiary_id' => $sponsorship->beneficiary_id,
+            'photo_count' => $photos->count(),
+            'status' => $update->status->value,
+        ]);
+
+        $this->resetUpdateForm();
+
+        if ($update->status === SponsorshipUpdateStatus::Failed) {
+            $this->errorMessage = "The update to {$sponsorship->sponsor_name} couldn't be sent. It's saved in their history as failed.";
+
+            return;
+        }
+
+        $this->flashMessage = "Update sent to {$sponsorship->sponsor_name}.";
+    }
+
+    /**
+     * @return array{update_subject: string, update_message: string, update_photo_ids?: array<int, int|string>}
+     */
+    private function validateUpdate(): array
+    {
+        return $this->validate([
+            'update_subject' => ['required', 'string', 'max:160'],
+            'update_message' => ['required', 'string', 'max:5000'],
+            'update_photo_ids' => ['array', 'max:'.SponsorshipUpdate::MAX_PHOTOS],
+            'update_photo_ids.*' => ['integer'],
+        ], [
+            'update_photo_ids.max' => 'Choose up to '.SponsorshipUpdate::MAX_PHOTOS.' photos.',
+        ]);
+    }
+
+    private function resetUpdateForm(): void
+    {
+        $this->reset(['updatingId', 'update_subject', 'update_message', 'update_photo_ids', 'update_include_sensitive', 'update_previewing']);
+        $this->resetErrorBag();
+    }
+
     public function askDelete(int $id): void
     {
         abort_unless(auth()->user()?->canDo('sponsorships', 'delete'), 403);
@@ -376,7 +531,8 @@ new class extends Component
     #[Computed]
     public function sponsorships()
     {
-        $query = Sponsorship::query()->with('beneficiary');
+        $query = Sponsorship::query()->with('beneficiary')
+            ->withMax(['updates as last_update_at' => fn ($updates) => $updates->sent()], 'sent_at');
 
         match ($this->filter) {
             'overdue' => $query->overdue(),
@@ -420,8 +576,38 @@ new class extends Component
     public function viewing(): ?Sponsorship
     {
         return $this->viewingId
-            ? Sponsorship::query()->with(['beneficiary', 'payments' => fn ($payments) => $payments->latest('received_at')])->find($this->viewingId)
+            ? Sponsorship::query()->with([
+                'beneficiary',
+                'payments' => fn ($payments) => $payments->latest('received_at'),
+                'updates' => fn ($updates) => $updates->with('sender:id,name')->latest('sent_at')->latest('id'),
+            ])->find($this->viewingId)
             : null;
+    }
+
+    #[Computed]
+    public function updating(): ?Sponsorship
+    {
+        return $this->updatingId ? Sponsorship::query()->with('beneficiary')->find($this->updatingId) : null;
+    }
+
+    /**
+     * Gallery photos staff may attach to an update. None at all without guardian
+     * consent on record; sensitive photos only after staff explicitly opt in.
+     *
+     * @return Collection<int, SponsorshipPhoto>
+     */
+    #[Computed]
+    public function updatePhotos(): Collection
+    {
+        $beneficiary = $this->updating?->beneficiary;
+
+        if (! $beneficiary || $beneficiary->trashed() || ! $beneficiary->hasGuardianConsent()) {
+            return new Collection;
+        }
+
+        return $beneficiary->sponsorshipPhotos()
+            ->when(! $this->update_include_sensitive, fn ($photos) => $photos->where('is_sensitive', false))
+            ->get();
     }
 }; ?>
 
@@ -592,6 +778,81 @@ new class extends Component
         </form>
     </x-admin.modal>
 
+    @if ($this->updating)
+        @php $updateChild = $this->updating->beneficiary; @endphp
+        <x-admin.modal :show="true" title="Send an update" :subtitle="'To '.$this->updating->sponsor_name.' about '.$updateChild->publicFirstName().'. Only the child\'s first name is used.'" size="lg" onClose="cancel">
+            @if (! $update_previewing)
+                <form wire:submit="previewUpdate" class="space-y-5">
+                    <div>
+                        <label for="upd_subject" class="{{ $labelClass }}">Subject</label>
+                        <input id="upd_subject" type="text" wire:model="update_subject" maxlength="160" class="{{ $fieldClass }}">
+                        @error('update_subject') <p class="mt-1 text-xs text-red-600">{{ $message }}</p> @enderror
+                    </div>
+                    <div>
+                        <label for="upd_message" class="{{ $labelClass }}">Message</label>
+                        <textarea id="upd_message" wire:model="update_message" rows="7" maxlength="5000" class="{{ $fieldClass }}" placeholder="How is {{ $updateChild->publicFirstName() }} doing? School, health, hobbies…"></textarea>
+                        <p class="mt-1 text-xs text-ink-500">Plain text. Leave out surnames, school names, locations and anything else that could identify the child.</p>
+                        @error('update_message') <p class="mt-1 text-xs text-red-600">{{ $message }}</p> @enderror
+                    </div>
+                    <fieldset>
+                        <legend class="{{ $labelClass }}">Photos (up to {{ \App\Models\SponsorshipUpdate::MAX_PHOTOS }})</legend>
+                        @if (! $updateChild->hasGuardianConsent())
+                            <p class="mt-2 rounded-lg border border-dashed border-cream-300 p-3 text-sm text-ink-500">No guardian consent is on record for this child, so no photos can be shared.</p>
+                        @else
+                            <label class="mt-2 flex cursor-pointer items-center gap-3 text-sm text-ink-700">
+                                <input type="checkbox" wire:model.live="update_include_sensitive" class="size-4 rounded border-cream-300 text-gold-500 focus:ring-gold-500">
+                                <span>Also show photos marked sensitive</span>
+                            </label>
+                            @if ($this->updatePhotos->isEmpty())
+                                <p class="mt-2 text-sm text-ink-500">No gallery photos to choose from. Add them on the child's record.</p>
+                            @else
+                                <div class="mt-3 grid grid-cols-3 gap-3 sm:grid-cols-4">
+                                    @foreach ($this->updatePhotos as $photo)
+                                        <label wire:key="update-photo-{{ $photo->id }}" class="relative block cursor-pointer overflow-hidden rounded-lg border border-cream-300 has-checked:ring-2 has-checked:ring-gold-500">
+                                            <img src="{{ Storage::disk('public')->url($photo->path) }}" alt="{{ $photo->caption ?: 'Gallery photo' }}" class="aspect-square w-full object-cover" loading="lazy">
+                                            <input type="checkbox" wire:model="update_photo_ids" value="{{ $photo->id }}" class="absolute left-2 top-2 size-4 rounded border-cream-300 text-gold-500 focus:ring-gold-500">
+                                            @if ($photo->is_sensitive)
+                                                <span class="absolute bottom-1 left-1 rounded bg-red-600 px-1.5 py-0.5 text-[10px] font-semibold text-white">Sensitive</span>
+                                            @endif
+                                        </label>
+                                    @endforeach
+                                </div>
+                            @endif
+                        @endif
+                        @error('update_photo_ids') <p class="mt-1 text-xs text-red-600">{{ $message }}</p> @enderror
+                    </fieldset>
+                    <div class="flex flex-wrap gap-3 pt-2">
+                        <button type="submit" wire:loading.attr="disabled" class="btn btn-primary px-6 py-3 text-sm disabled:opacity-60">Preview</button>
+                        <button type="button" wire:click="cancel" class="btn btn-ghost px-6 py-3 text-sm">Cancel</button>
+                    </div>
+                </form>
+            @else
+                @php $chosenPhotos = $this->updatePhotos->whereIn('id', array_map('intval', $update_photo_ids)); @endphp
+                <div class="space-y-4">
+                    <div class="rounded-2xl border border-cream-300 bg-cream-100/40 p-5 text-sm text-ink-700">
+                        <p class="text-xs text-ink-500">To: {{ $this->updating->sponsor_email }}</p>
+                        <p class="mt-1 font-semibold text-ink-900">{{ $update_subject }}</p>
+                        <p class="mt-4">Dear {{ $this->updating->sponsor_name }},</p>
+                        <p class="mt-3 whitespace-pre-line">{{ $update_message }}</p>
+                        @if ($chosenPhotos->isNotEmpty())
+                            <p class="mt-4 text-xs text-ink-500">{{ \Illuminate\Support\Str::plural('photo', $chosenPhotos->count(), true) }} attached:</p>
+                            <div class="mt-2 grid grid-cols-4 gap-2">
+                                @foreach ($chosenPhotos as $photo)
+                                    <img wire:key="preview-photo-{{ $photo->id }}" src="{{ Storage::disk('public')->url($photo->path) }}" alt="{{ $photo->caption ?: 'Gallery photo' }}" class="aspect-square w-full rounded-lg object-cover">
+                                @endforeach
+                            </div>
+                        @endif
+                    </div>
+                    @error('update_photo_ids') <p class="text-xs text-red-600">{{ $message }}</p> @enderror
+                    <div class="flex flex-wrap gap-3">
+                        <button type="button" wire:click="sendUpdate" wire:loading.attr="disabled" class="btn btn-primary px-6 py-3 text-sm disabled:opacity-60">Send update</button>
+                        <button type="button" wire:click="editUpdate" class="btn btn-ghost px-6 py-3 text-sm">Back to edit</button>
+                    </div>
+                </div>
+            @endif
+        </x-admin.modal>
+    @endif
+
     @if ($this->viewing)
         <x-admin.modal :show="true" :title="$this->viewing->sponsor_name" :subtitle="'Sponsoring '.$this->viewing->beneficiary?->public_display_name" size="lg" onClose="cancel">
             <dl class="grid gap-3 text-sm sm:grid-cols-2">
@@ -616,6 +877,22 @@ new class extends Component
                     <li class="py-2 text-ink-500">No payments recorded yet.</li>
                 @endforelse
             </ul>
+            <h3 class="mt-6 text-xs font-semibold uppercase tracking-[0.22em] text-label">Updates sent</h3>
+            <ul class="mt-2 divide-y divide-cream-200 text-sm">
+                @forelse ($this->viewing->updates as $sentUpdate)
+                    <li wire:key="sent-update-{{ $sentUpdate->id }}" class="flex flex-wrap items-center justify-between gap-2 py-2">
+                        <span class="text-ink-700">{{ $sentUpdate->sent_at?->format('M j, Y') ?? '—' }} · <span class="font-semibold text-ink-900">{{ $sentUpdate->subject }}</span></span>
+                        <span class="flex items-center gap-2 text-xs text-ink-500">
+                            {{ $sentUpdate->sender?->name ?? 'Former staff member' }}
+                            @if ($sentUpdate->status === \App\Enums\SponsorshipUpdateStatus::Failed)
+                                <x-admin.status-pill :palette="$sentUpdate->status->palette()" :label="$sentUpdate->status->label()" />
+                            @endif
+                        </span>
+                    </li>
+                @empty
+                    <li class="py-2 text-ink-500">No updates sent yet.</li>
+                @endforelse
+            </ul>
         </x-admin.modal>
     @endif
 
@@ -630,6 +907,7 @@ new class extends Component
                         <th class="px-6 py-3">Child</th>
                         <th class="px-6 py-3">Monthly</th>
                         <th class="px-6 py-3">Next due</th>
+                        <th class="px-6 py-3">Last update</th>
                         <th class="px-6 py-3">Status</th>
                         <th class="px-6 py-3 text-right">Actions</th>
                     </tr>
@@ -651,6 +929,16 @@ new class extends Component
                             <td class="px-6 py-3 text-ink-700">{{ \App\Support\Money::fromCents($sponsorship->monthly_amount_cents, 2) }}</td>
                             <td class="px-6 py-3 text-xs {{ $sponsorship->isOverdue() ? 'font-semibold text-red-600' : 'text-ink-500' }}">
                                 {{ $sponsorship->status === \App\Enums\SponsorshipStatus::Active ? $sponsorship->next_due_on?->format('M j, Y') : '—' }}
+                                @if ($sponsorship->hasAutopay())
+                                    <span class="mt-0.5 block font-normal text-ink-500" title="{{ $sponsorship->autopay_card }}">Automatic{{ $sponsorship->autopay_attempts > 0 ? ' · last charge failed' : '' }}</span>
+                                @endif
+                            </td>
+                            <td class="px-6 py-3 text-xs {{ $sponsorship->isAwaitingUpdate() ? 'font-semibold text-amber-700' : 'text-ink-500' }}">
+                                @if ($sponsorship->status !== \App\Enums\SponsorshipStatus::Active)
+                                    —
+                                @else
+                                    <span @if ($sponsorship->isAwaitingUpdate()) title="No update in over {{ \App\Models\SponsorshipUpdate::STALE_AFTER_DAYS }} days" @endif>{{ $sponsorship->last_update_at ? \Illuminate\Support\Carbon::parse($sponsorship->last_update_at)->format('M j, Y') : 'Never' }}</span>
+                                @endif
                             </td>
                             <td class="px-6 py-3">
                                 @if ($sponsorship->isOverdue())
@@ -678,6 +966,12 @@ new class extends Component
                                                         <button type="button" wire:click="startPayment({{ $sponsorship->id }})" @click="open = false" class="{{ $menuItem }}">Record payment</button>
                                                     @endif
                                                     <button type="button" wire:click="sendReminder({{ $sponsorship->id }})" @click="open = false" class="{{ $menuItem }}">Send reminder</button>
+                                                    @if (filled($sponsorship->sponsor_email))
+                                                        <button type="button" wire:click="startUpdate({{ $sponsorship->id }})" @click="open = false" class="{{ $menuItem }}">Send update</button>
+                                                    @endif
+                                                    @if ($sponsorship->hasAutopay())
+                                                        <button type="button" wire:click="stopAutopay({{ $sponsorship->id }})" @click="open = false" wire:confirm="Stop charging this sponsor's card? The sponsorship stays active." class="{{ $menuItem }}">Stop automatic payments</button>
+                                                    @endif
                                                     <button type="button" wire:click="end({{ $sponsorship->id }})" @click="open = false" wire:confirm="End this sponsorship? The child will show as available again." class="{{ $menuItem }}">End sponsorship</button>
                                                 @endif
                                                 <button type="button" wire:click="startEdit({{ $sponsorship->id }})" @click="open = false" class="{{ $menuItem }}">Edit</button>

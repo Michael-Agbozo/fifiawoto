@@ -4,6 +4,7 @@
         ['label' => 'About',     'route' => 'about'],
         ['label' => 'Sponsor a Child', 'route' => 'sponsor-a-child'],
         ['label' => 'Events',    'route' => 'events.index'],
+        ['label' => 'News',      'route' => 'posts.index'],
         ['label' => 'Volunteer', 'route' => 'volunteer'],
         ['label' => 'Contact',   'route' => 'contact'],
     ];

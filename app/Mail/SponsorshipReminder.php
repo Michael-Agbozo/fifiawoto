@@ -3,6 +3,7 @@
 namespace App\Mail;
 
 use App\Models\Sponsorship;
+use App\Services\SponsorshipBillingService;
 use Illuminate\Bus\Queueable;
 use Illuminate\Mail\Mailable;
 use Illuminate\Mail\Mailables\Content;
@@ -38,6 +39,7 @@ class SponsorshipReminder extends Mailable
             with: [
                 'childName' => $this->sponsorship->beneficiary->public_display_name,
                 'isOverdue' => $this->sponsorship->isOverdue(),
+                'canPayOnline' => SponsorshipBillingService::canPayOnline($this->sponsorship),
                 'stopRemindersUrl' => URL::signedRoute('sponsorship-reminders.stop', ['sponsorship' => $this->sponsorship]),
             ],
         );

@@ -151,6 +151,22 @@ class Beneficiary extends Model
             : MediaUrl::for($this->photo_path);
     }
 
+    /** True while signed guardian consent, with its record reference, is on file. */
+    public function hasGuardianConsent(): bool
+    {
+        return $this->guardian_consent_at !== null
+            && $this->guardian_consent_at->lte(now())
+            && filled($this->guardian_consent_reference);
+    }
+
+    /** First word of the guardian-approved public display name, for sponsor emails. */
+    public function publicFirstName(): string
+    {
+        $name = trim(Str::before((string) $this->public_display_name, ' (Demo)'));
+
+        return Str::before($name, ' ') ?: 'your sponsored child';
+    }
+
     public function hasOpenSponsorship(): bool
     {
         return $this->sponsorships()

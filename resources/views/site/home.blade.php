@@ -472,6 +472,28 @@
         </section>
     @endif
 
+    {{-- LATEST STORIES --}}
+    @if (($latestPosts ?? collect())->isNotEmpty())
+        <section class="section bg-cream-50" aria-labelledby="latest-stories-heading">
+            <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+                <div class="flex flex-wrap items-end justify-between gap-4">
+                    <div>
+                        <p class="eyebrow reveal">{{ __('News & Stories') }}</p>
+                        <h2 id="latest-stories-heading" class="section-title reveal mt-3 text-heading">{{ __('Latest stories') }}</h2>
+                    </div>
+                    <a href="{{ route('posts.index') }}" class="inline-flex items-center gap-1.5 text-sm font-semibold text-label hover:text-gold-500" wire:navigate>
+                        {{ __('All stories') }} <span aria-hidden="true">→</span>
+                    </a>
+                </div>
+                <div class="mt-8 grid gap-6 sm:mt-10 md:grid-cols-2 lg:grid-cols-3">
+                    @foreach ($latestPosts as $post)
+                        @include('site.posts.card', ['post' => $post, 'delay' => $loop->index * 100])
+                    @endforeach
+                </div>
+            </div>
+        </section>
+    @endif
+
     {{-- NEWSLETTER --}}
     <livewire:site.newsletter-signup source="home" />
 
